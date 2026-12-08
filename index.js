@@ -29,6 +29,41 @@ const VOUCH_CHANNEL_URL = 'https://discord.com/channels/1507214174084927498/1507
 const RESELLER_PRICELIST_CHANNEL_ID = '1534188385739083957';
 const PASTEL_BLUE = 0xAEC6CF;
 
+// Original price channels (app / game / shop original price)
+const ORIG_CHANNEL_MAP = {
+    dias: '1522824747195437118',
+    vp: '1507272647224856606',
+    rp: '1507272647224856606',
+    'cod points': '1507272647224856606',
+    cp: '1507272647224856606',
+    robux: '1507272415951192084',
+    rbx: '1507272415951192084',
+    cgpt: '1555580219182555157',
+    'chat gpt': '1555580219182555157',
+    chatgpt: '1555580219182555157',
+    spotify: '1555580219182555157',
+    spoti: '1555580219182555157',
+    'alight motion': '1555580219182555157',
+    canva: '1555580219182555157',
+    netflix: '1555580219182555157',
+    disney: '1555580219182555157',
+    'amazon prime': '1555580219182555157',
+    hbo: '1555580219182555157',
+    crunchyroll: '1555580219182555157',
+};
+
+// Fallback table from Discord pricelist ("original price" -> "our price")
+const DISCORD_SHOP_PRICE_PAIRS = {
+    '209': '85',
+    '250': '105',
+    '295': '120',
+    '339': '140',
+    '359': '155',
+    '380': '165',
+    '425': '190',
+    '459': '220',
+};
+
 // Active tracking stores
 const activeVouches = new Map();
 const processedInteractions = new Set();
@@ -49,25 +84,60 @@ function generateUniqueVouchCode() {
     return code;
 }
 
-// Item name normalization & matching helpers (handles apostrophes like "reyna's leer")
-function normalizeItemKey(name) {
-    return String(name || '')
-        .toLowerCase()
-        .replace(/[’']/g, "'")
-        .replace(/[^a-z0-9'\s]/g, ' ')
+// Stylized Unicode de-styling map (for premium/shop text like αmαzσn prιme, spσtι, etc.)
+const STYLIZED_CHAR_MAP = {
+    'α': 'a', 'ά': 'a', 'à': 'a', 'á': 'a', 'â': 'a', 'ä': 'a',
+    'β': 'b', 'ϐ': 'b',
+    'γ': 'g',
+    'δ': 'd',
+    'ε': 'e', 'έ': 'e', 'è': 'e', 'é': 'e', 'ê': 'e', 'ë': 'e',
+    'ζ': 'z',
+    'η': 'n', 'ή': 'n',
+    'θ': 'th',
+    'ι': 'i', 'ί': 'i', 'ΐ': 'i', 'ì': 'i', 'í': 'i', 'î': 'i', 'ï': 'i',
+    'κ': 'k',
+    'λ': 'l',
+    'μ': 'm',
+    'ν': 'v',
+    'ξ': 'x',
+    'ο': 'o', 'ό': 'o', 'ò': 'o', 'ó': 'o', 'ô': 'o', 'ö': 'o',
+    'π': 'pi',
+    'ρ': 'p',
+    'σ': 's', 'ς': 's', 'ϲ': 's',
+    'τ': 't',
+    'υ': 'u', 'ύ': 'u', 'ϋ': 'u', 'ù': 'u', 'ú': 'u', 'û': 'u', 'ü': 'u',
+    'φ': 'ph',
+    'χ': 'x',
+    'ψ': 'ps',
+    'ω': 'w', 'ώ': 'w',
+    '’': "'", '‘': "'",
+};
+
+function foldText(input) {
+    let text = String(input || '').toLowerCase();
+    for (const [glyph, plain] of Object.entries(STYLIZED_CHAR_MAP)) {
+        text = text.split(glyph).join(plain);
+    }
+    return text
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9'\s+]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
 }
 
-function looseMatchItem(text, query) {
-    const cleanText = normalizeItemKey(text);
-    const cleanQuery = normalizeItemKey(query);
-    if (!cleanQuery) return false;
-    if (cleanText.includes(cleanQuery)) return true;
+function normalizeItemKey(name) {
+    return foldText(name);
+}
 
-    const noApostropheText = cleanText.replace(/'/g, '');
-    const noApostropheQuery = cleanQuery.replace(/'/g, '');
-    return noApostropheText.includes(noApostropheQuery);
+function looseMatchItem(text, query) {
+    const foldedText = foldText(text);
+    const foldedQuery = foldText(query);
+    if (!foldedQuery) return false;
+
+    const tokens = foldedQuery.split(/\s+/).filter(Boolean);
+    const textNoAp = foldedText.replace(/'/g, '');
+    return tokens.every(tok => foldedText.includes(tok) || textNoAp.includes(tok.replace(/'/g, '')));
 }
 
 function getCatalogueEntry(itemName) {
@@ -104,36 +174,124 @@ function upsertCatalogueEntry({ itemName, origPrice, stock }) {
     return nextEntry;
 }
 
-async function fetchResellerPrice(client, itemQuery) {
-    const channel = await client.channels.fetch(RESELLER_PRICELIST_CHANNEL_ID).catch(() => null);
-    if (!channel || !channel.isTextBased()) {
-        return 'N/A';
+function getCategoryChannelForItem(itemQuery) {
+    const folded = foldText(itemQuery);
+    for (const [keyword, channelId] of Object.entries(ORIG_CHANNEL_MAP)) {
+        if (folded.includes(foldText(keyword))) {
+            return channelId;
+        }
     }
+    return null;
+}
+
+async function fetchChannelMessageBlocks(client, channelId) {
+    const channel = await client.channels.fetch(channelId).catch(() => null);
+    if (!channel || !channel.isTextBased()) return [];
 
     const messages = await channel.messages.fetch({ limit: 50 }).catch(() => null);
-    if (!messages) {
-        return 'N/A';
+    if (!messages) return [];
+
+    return [...messages.values()]
+        .sort((a, b) => b.createdTimestamp - a.createdTimestamp)
+        .map(msg => {
+            const embedTexts = (msg.embeds || []).flatMap(e => [
+                e.title || '',
+                e.description || '',
+                ...(e.fields || []).map(f => `${f.name} ${f.value}`),
+            ]);
+            return [msg.content || '', ...embedTexts].join('\n');
+        });
+}
+
+function extractPriceFromLine(line, query) {
+    let cleaned = foldText(line);
+    for (const tok of foldText(query).split(/\s+/)) {
+        if (tok && !/^\d+$/.test(tok)) {
+            cleaned = cleaned.replace(new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), ' ');
+        }
     }
 
-    const sortedMessages = [...messages.values()].sort((a, b) => b.createdTimestamp - a.createdTimestamp);
-    const escapedQuery = itemQuery.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const labeledMatch = cleaned.match(/(?:p|php|orig|rs|price)\s*[:\-–]?\s*([0-9]+(?:\.[0-9]{1,2})?)/i);
+    if (labeledMatch) return labeledMatch[1];
 
-    for (const msg of sortedMessages) {
-        const lines = (msg.content || '').split(/\r?\n/);
+    const numMatch = cleaned.match(/\b([0-9]+(?:\.[0-9]{1,2})?)\b/);
+    return numMatch ? numMatch[1] : null;
+}
 
+function extractPremiumVariantPrice(blockText, itemQuery) {
+    const tokens = foldText(itemQuery).split(/\s+/).filter(Boolean);
+    if (!tokens.length) return null;
+
+    const lines = String(blockText || '').split(/\r?\n/);
+    let currentHeader = '';
+
+    for (const line of lines) {
+        const foldedLine = foldText(line);
+        if (!foldedLine) continue;
+
+        const variantMatch = foldedLine.match(/\bp\s*([0-9]+(?:\.[0-9]{1,2})?)\b(.*)$/i);
+        if (!variantMatch) {
+            currentHeader = foldedLine;
+            continue;
+        }
+
+        const priceVal = variantMatch[1];
+        const variantSuffix = foldText(variantMatch[2] || '');
+        const fullContext = `${currentHeader} ${variantSuffix}`.trim();
+
+        if (tokens.every(t => fullContext.includes(t))) {
+            return priceVal;
+        }
+    }
+
+    return null;
+}
+
+async function findPriceByItemName(client, channelId, itemQuery) {
+    const blocks = await fetchChannelMessageBlocks(client, channelId);
+
+    for (const block of blocks) {
+        const premiumPrice = extractPremiumVariantPrice(block, itemQuery);
+        if (premiumPrice) return premiumPrice;
+
+        const lines = block.split(/\r?\n/);
         for (let i = 0; i < lines.length; i++) {
-            const line = lines[i];
-            if (looseMatchItem(line, itemQuery)) {
-                const candidates = [line, lines[i + 1] || ''];
+            if (looseMatchItem(lines[i], itemQuery)) {
+                const candidates = [lines[i], lines[i + 1] || ''];
                 for (const candidate of candidates) {
-                    const withoutItemName = candidate.replace(new RegExp(escapedQuery, 'gi'), '');
-                    const priceMatch = withoutItemName.match(/(?:rs|reseller)?\s*[:\-–]?\s*[₱₽$]?\s*([0-9]+(?:\.[0-9]{1,2})?)/i);
-                    if (priceMatch) {
-                        return priceMatch[1];
-                    }
+                    const price = extractPriceFromLine(candidate, itemQuery);
+                    if (price) return price;
                 }
             }
         }
+    }
+
+    return null;
+}
+
+async function findDiscordShopResellerPrice(client, origPrice) {
+    const cleanOrig = String(origPrice || '').replace(/[^\d.]/g, '');
+    if (!cleanOrig) return 'N/A';
+
+    const blocks = await fetchChannelMessageBlocks(client, RESELLER_PRICELIST_CHANNEL_ID);
+    for (const block of blocks) {
+        for (const line of block.split(/\r?\n/)) {
+            const nums = [...line.matchAll(/(?:₱|₽|p)?\s*([0-9]+(?:\.[0-9]{1,2})?)/gi)].map(m => m[1]);
+            if (nums.length >= 2 && nums[0] === cleanOrig) {
+                return nums[1];
+            }
+        }
+    }
+
+    return DISCORD_SHOP_PRICE_PAIRS[cleanOrig] || 'N/A';
+}
+
+async function fetchResellerPrice(client, itemQuery, origPriceHint = null) {
+    const byName = await findPriceByItemName(client, RESELLER_PRICELIST_CHANNEL_ID, itemQuery);
+    if (byName) return byName;
+
+    if (origPriceHint && origPriceHint !== 'N/A') {
+        return await findDiscordShopResellerPrice(client, origPriceHint);
     }
 
     return 'N/A';
@@ -220,9 +378,14 @@ const commands = [
         .setDescription('Check an item\'s original/Discord price, reseller price, and available stocks')
         .addStringOption(option =>
             option.setName('item')
-                .setDescription('Item name to search (e.g., reyna\'s leer)')
+                .setDescription('Item name to search (e.g., 56 dias, 1475 vp, reyna\'s leer)')
                 .setRequired(true)
                 .setAutocomplete(true)
+        )
+        .addStringOption(option =>
+            option.setName('discord_price')
+                .setDescription('Optional: Discord shop original price (e.g., 459 for reyna\'s leer)')
+                .setRequired(false)
         ),
 
     new SlashCommandBuilder()
@@ -252,7 +415,7 @@ const commands = [
         )
         .addStringOption(option =>
             option.setName('price')
-                .setDescription('Original / Discord price (e.g., 100)')
+                .setDescription('Original / Discord price (e.g., 459)')
                 .setRequired(true)
         )
 ].map(cmd => cmd.toJSON());
@@ -702,16 +865,34 @@ async function handleRobloxCalcuCommand(interaction) {
 // --- /search-catalogue Command Handler ---
 async function handleSearchCatalogueCommand(interaction) {
     const itemQuery = interaction.options.getString('item', true).trim();
+    const discordPriceArg = interaction.options.getString('discord_price');
 
     await interaction.deferReply();
 
-    const [entry, rsPrice] = await Promise.all([
-        Promise.resolve(getCatalogueEntry(itemQuery)),
-        fetchResellerPrice(interaction.client, itemQuery),
-    ]);
+    if (discordPriceArg) {
+        upsertCatalogueEntry({ itemName: itemQuery, origPrice: discordPriceArg });
+    }
+
+    const entry = getCatalogueEntry(itemQuery);
+    const categoryChannelId = getCategoryChannelForItem(itemQuery);
+
+    let origPrice = 'N/A';
+    let rsPrice = 'N/A';
+
+    if (categoryChannelId) {
+        const [foundOrig, foundRs] = await Promise.all([
+            findPriceByItemName(interaction.client, categoryChannelId, itemQuery),
+            fetchResellerPrice(interaction.client, itemQuery, entry.origPrice),
+        ]);
+        origPrice = foundOrig || entry.origPrice || 'N/A';
+        rsPrice = foundRs || 'N/A';
+    } else {
+        origPrice = entry.origPrice || 'N/A';
+        rsPrice = await fetchResellerPrice(interaction.client, itemQuery, origPrice);
+    }
 
     const output = formatCatalogueLayout({
-        origPrice: entry.origPrice,
+        origPrice,
         rsPrice,
         itemName: entry.itemName || itemQuery,
         stock: entry.stock,
@@ -732,9 +913,23 @@ async function handleToggleStocksCommand(interaction) {
         stock: newStock,
     });
 
-    const rsPrice = await fetchResellerPrice(interaction.client, updated.itemName);
+    const categoryChannelId = getCategoryChannelForItem(updated.itemName);
+    let origPrice = updated.origPrice || 'N/A';
+    let rsPrice = 'N/A';
+
+    if (categoryChannelId) {
+        const [foundOrig, foundRs] = await Promise.all([
+            findPriceByItemName(interaction.client, categoryChannelId, updated.itemName),
+            fetchResellerPrice(interaction.client, updated.itemName, origPrice),
+        ]);
+        origPrice = foundOrig || origPrice;
+        rsPrice = foundRs || 'N/A';
+    } else {
+        rsPrice = await fetchResellerPrice(interaction.client, updated.itemName, origPrice);
+    }
+
     const output = formatCatalogueLayout({
-        origPrice: updated.origPrice,
+        origPrice,
         rsPrice,
         itemName: updated.itemName,
         stock: updated.stock,
