@@ -26,11 +26,15 @@ const STAFF_ROLE_ID = '1533372358755221566';
 const NO_VOUCH_ROLE_ID = '1557329338943283240';
 const VOUCH_CHANNEL_ID = '1507271897962778706';
 const VOUCH_CHANNEL_URL = 'https://discord.com/channels/1507214174084927498/1507271897962778706';
+const RESELLER_PRICELIST_CHANNEL_ID = '1534188385739083957';
 const PASTEL_BLUE = 0xAEC6CF;
 
-// Active tracking stores: Map<vouchCode, { buyerId, channelId, expiresAt, fulfilled, wrongFormatCount }>
+// Active tracking stores
 const activeVouches = new Map();
 const processedInteractions = new Set();
+
+// Catalogue store: Map<normalizedItemKey, { itemName, origPrice, stock, updatedAt }>
+const catalogueStore = new Map();
 
 // Helper to generate a random unique 6-character alphanumeric code
 function generateUniqueVouchCode() {
@@ -43,6 +47,111 @@ function generateUniqueVouchCode() {
         }
     } while (activeVouches.has(code));
     return code;
+}
+
+// Item name normalization & matching helpers (handles apostrophes like "reyna's leer")
+function normalizeItemKey(name) {
+    return String(name || '')
+        .toLowerCase()
+        .replace(/[’']/g, "'")
+        .replace(/[^a-z0-9'\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function looseMatchItem(text, query) {
+    const cleanText = normalizeItemKey(text);
+    const cleanQuery = normalizeItemKey(query);
+    if (!cleanQuery) return false;
+    if (cleanText.includes(cleanQuery)) return true;
+
+    const noApostropheText = cleanText.replace(/'/g, '');
+    const noApostropheQuery = cleanQuery.replace(/'/g, '');
+    return noApostropheText.includes(noApostropheQuery);
+}
+
+function getCatalogueEntry(itemName) {
+    const key = normalizeItemKey(itemName);
+    return (
+        catalogueStore.get(key) || {
+            itemName: itemName.trim(),
+            origPrice: 'N/A',
+            stock: 0,
+            updatedAt: null,
+        }
+    );
+}
+
+function upsertCatalogueEntry({ itemName, origPrice, stock }) {
+    const cleanName = itemName.trim();
+    const key = normalizeItemKey(cleanName);
+    const existing = catalogueStore.get(key);
+
+    const nextEntry = {
+        itemName: cleanName,
+        origPrice:
+            origPrice !== undefined && origPrice !== null
+                ? String(origPrice).replace(/^[₱₽]\s*/, '').trim()
+                : (existing ? existing.origPrice : 'N/A'),
+        stock:
+            stock !== undefined && stock !== null
+                ? Math.max(0, Number(stock) || 0)
+                : (existing ? existing.stock : 0),
+        updatedAt: new Date().toISOString(),
+    };
+
+    catalogueStore.set(key, nextEntry);
+    return nextEntry;
+}
+
+async function fetchResellerPrice(client, itemQuery) {
+    const channel = await client.channels.fetch(RESELLER_PRICELIST_CHANNEL_ID).catch(() => null);
+    if (!channel || !channel.isTextBased()) {
+        return 'N/A';
+    }
+
+    const messages = await channel.messages.fetch({ limit: 50 }).catch(() => null);
+    if (!messages) {
+        return 'N/A';
+    }
+
+    const sortedMessages = [...messages.values()].sort((a, b) => b.createdTimestamp - a.createdTimestamp);
+    const escapedQuery = itemQuery.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    for (const msg of sortedMessages) {
+        const lines = (msg.content || '').split(/\r?\n/);
+
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (looseMatchItem(line, itemQuery)) {
+                const candidates = [line, lines[i + 1] || ''];
+                for (const candidate of candidates) {
+                    const withoutItemName = candidate.replace(new RegExp(escapedQuery, 'gi'), '');
+                    const priceMatch = withoutItemName.match(/(?:rs|reseller)?\s*[:\-–]?\s*[₱₽$]?\s*([0-9]+(?:\.[0-9]{1,2})?)/i);
+                    if (priceMatch) {
+                        return priceMatch[1];
+                    }
+                }
+            }
+        }
+    }
+
+    return 'N/A';
+}
+
+function formatCatalogueLayout({ origPrice, rsPrice, itemName, stock }) {
+    const cleanOrig = String(origPrice || 'N/A').replace(/^[₱₽]\s*/, '').trim();
+    const cleanRs = String(rsPrice || 'N/A').replace(/^[₱₽]\s*/, '').trim();
+    const stockText = stock > 0 ? `${stock}` : `0 (out of stock)`;
+
+    return `_ _
+>       <:020:1556597875499081778>   ** shop catalogue **   
+
+-# _ _      \` orig price :\`  <:glow_dots:1560696020852019310>   ** ₽ ${cleanOrig} **
+-# _ _      \` rs   price :\`  <:glow_dots:1560696020852019310>   ** ₽ ${cleanRs} **
+-# _ _      \` item  name :\`  <:glow_dots:1560696020852019310>  ** ${itemName}**
+-# _ _               <:dd_03:1556525798972981298>  stocks available: **${stockText}**
+_ _`;
 }
 
 const client = new Client({
@@ -104,6 +213,47 @@ const commands = [
             option.setName('amount')
                 .setDescription('Total amount of Robux needed by the buyer (e.g., 2000)')
                 .setRequired(true)
+        ),
+
+    new SlashCommandBuilder()
+        .setName('search-catalogue')
+        .setDescription('Check an item\'s original/Discord price, reseller price, and available stocks')
+        .addStringOption(option =>
+            option.setName('item')
+                .setDescription('Item name to search (e.g., reyna\'s leer)')
+                .setRequired(true)
+                .setAutocomplete(true)
+        ),
+
+    new SlashCommandBuilder()
+        .setName('toggle-stocks')
+        .setDescription('Update available stock count for an item and display the shop catalogue')
+        .addStringOption(option =>
+            option.setName('item')
+                .setDescription('Item name')
+                .setRequired(true)
+                .setAutocomplete(true)
+        )
+        .addIntegerOption(option =>
+            option.setName('stock')
+                .setDescription('Number of stocks available (0 if out of stock)')
+                .setRequired(true)
+                .setMinValue(0)
+        ),
+
+    new SlashCommandBuilder()
+        .setName('set-orig-price')
+        .setDescription('Set or update the Discord / in-app / in-game original price for an item')
+        .addStringOption(option =>
+            option.setName('item')
+                .setDescription('Item name (e.g., reyna\'s leer)')
+                .setRequired(true)
+                .setAutocomplete(true)
+        )
+        .addStringOption(option =>
+            option.setName('price')
+                .setDescription('Original / Discord price (e.g., 100)')
+                .setRequired(true)
         )
 ].map(cmd => cmd.toJSON());
 
@@ -156,11 +306,8 @@ client.on('messageCreate', async (message) => {
                 activeVouches.delete(matchedVouchCode);
             }
         } else {
-            // If someone posted in the vouch channel without any valid active code, check if it was sent by a tracked buyer within their window
-            // Or if they used an incorrect code / wrong form
             for (const [vouchCode, vouchData] of activeVouches.entries()) {
                 if (!vouchData.fulfilled && message.author.id === vouchData.buyerId) {
-                    // Trigger immediate warranty void for wrong code/form usage
                     try {
                         await message.react('<:proc:1556231449055862824>');
                         await message.react('<a:spiral:1555857356082909315>');
@@ -219,6 +366,27 @@ _ _`;
 // 4. CENTRAL INTERACTION ROUTER
 // ==========================================
 client.on('interactionCreate', async (interaction) => {
+    if (interaction.isAutocomplete()) {
+        if (['search-catalogue', 'toggle-stocks', 'set-orig-price'].includes(interaction.commandName)) {
+            try {
+                const focused = interaction.options.getFocused() || '';
+                const matches = [...catalogueStore.values()]
+                    .filter(entry => looseMatchItem(entry.itemName, focused))
+                    .slice(0, 25);
+
+                await interaction.respond(
+                    matches.map(entry => ({
+                        name: `${entry.itemName} (${entry.stock} stock • orig ₽${entry.origPrice})`.slice(0, 100),
+                        value: entry.itemName.slice(0, 100),
+                    }))
+                );
+            } catch (err) {
+                console.error('Autocomplete error:', err);
+            }
+        }
+        return;
+    }
+
     if (processedInteractions.has(interaction.id)) return;
     processedInteractions.add(interaction.id);
     setTimeout(() => processedInteractions.delete(interaction.id), 10000);
@@ -226,7 +394,7 @@ client.on('interactionCreate', async (interaction) => {
     if (interaction.isChatInputCommand()) {
         const member = interaction.member;
 
-        if (interaction.commandName === 'vouch') {
+        if (['vouch', 'toggle-stocks', 'set-orig-price'].includes(interaction.commandName)) {
             if (!member || !member.roles.cache.has(STAFF_ROLE_ID)) {
                 return interaction.reply({ content: 'You do not have permission to use this command.', flags: MessageFlags.Ephemeral });
             }
@@ -241,6 +409,12 @@ client.on('interactionCreate', async (interaction) => {
                 return await handleCalcuCommand(interaction);
             case 'roblox-calcu':
                 return await handleRobloxCalcuCommand(interaction);
+            case 'search-catalogue':
+                return await handleSearchCatalogueCommand(interaction);
+            case 'toggle-stocks':
+                return await handleToggleStocksCommand(interaction);
+            case 'set-orig-price':
+                return await handleSetOrigPriceCommand(interaction);
             default:
                 break;
         }
@@ -306,7 +480,6 @@ _ _`;
         flags: MessageFlags.Ephemeral 
     });
 
-    // Send DM to the buyer containing their vouch code details
     try {
         const dmMessage = 
 `_ _
@@ -326,7 +499,6 @@ _ _`;
         console.error('Could not send DM to buyer:', err);
     }
 
-    // 12-Hour Expiry Timer (Triggers only if they failed to vouch at all within 12 hours)
     setTimeout(async () => {
         const currentVouchState = activeVouches.get(vouchCode);
         if (currentVouchState && !currentVouchState.fulfilled) {
@@ -525,6 +697,69 @@ async function handleRobloxCalcuCommand(interaction) {
         .setDescription(embedDescription);
 
     return interaction.reply({ embeds: [embed] });
+}
+
+// --- /search-catalogue Command Handler ---
+async function handleSearchCatalogueCommand(interaction) {
+    const itemQuery = interaction.options.getString('item', true).trim();
+
+    await interaction.deferReply();
+
+    const [entry, rsPrice] = await Promise.all([
+        Promise.resolve(getCatalogueEntry(itemQuery)),
+        fetchResellerPrice(interaction.client, itemQuery),
+    ]);
+
+    const output = formatCatalogueLayout({
+        origPrice: entry.origPrice,
+        rsPrice,
+        itemName: entry.itemName || itemQuery,
+        stock: entry.stock,
+    });
+
+    return interaction.editReply({ content: output });
+}
+
+// --- /toggle-stocks Command Handler ---
+async function handleToggleStocksCommand(interaction) {
+    const itemName = interaction.options.getString('item', true).trim();
+    const newStock = interaction.options.getInteger('stock', true);
+
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const updated = upsertCatalogueEntry({
+        itemName,
+        stock: newStock,
+    });
+
+    const rsPrice = await fetchResellerPrice(interaction.client, updated.itemName);
+    const output = formatCatalogueLayout({
+        origPrice: updated.origPrice,
+        rsPrice,
+        itemName: updated.itemName,
+        stock: updated.stock,
+    });
+
+    await interaction.channel.send({ content: output });
+    return interaction.editReply({
+        content: `✅ Updated **${updated.itemName}** stock to **${updated.stock}**.`,
+    });
+}
+
+// --- /set-orig-price Command Handler ---
+async function handleSetOrigPriceCommand(interaction) {
+    const itemName = interaction.options.getString('item', true).trim();
+    const price = interaction.options.getString('price', true).trim();
+
+    const updated = upsertCatalogueEntry({
+        itemName,
+        origPrice: price,
+    });
+
+    return interaction.reply({
+        content: `✅ Set original / Discord price for **${updated.itemName}** to **₽ ${updated.origPrice}**.`,
+        flags: MessageFlags.Ephemeral,
+    });
 }
 
 client.login(process.env.DISCORD_TOKEN);
