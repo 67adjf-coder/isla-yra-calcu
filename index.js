@@ -36,6 +36,7 @@ const CHANNEL_CACHE_TTL_MS = 60_000;
 const CONSTANT_PRICES = {
     nitro: '250',
     'discord nitro': '250',
+    bobaks_per_100: 52,
 };
 
 const UNLIMITED_STOCK_KEYWORDS = [
@@ -165,14 +166,6 @@ const SCREENSHOT_PRICELIST = {
         '380': '160',
         '425': '215',
         '459': '270',
-    },
-    bobaks: {
-        'vplus 100': '50',
-        'vplus 1000': '500',
-        'via plus 100': '60',
-        'via plus 1000': '600',
-        'via gift 100': '43',
-        'via gift 1000': '400',
     },
 };
 
@@ -322,6 +315,13 @@ function lookupScreenshotPrice(itemQuery, origPriceHint = null) {
         return CONSTANT_PRICES.nitro;
     }
 
+    if (q.includes('bobaks')) {
+        const amtMatch = q.match(/\b(\d+(?:\.\d+)?)\b/);
+        const amount = amtMatch ? parseFloat(amtMatch[1]) : 100;
+        const total = (amount / 100) * CONSTANT_PRICES.bobaks_per_100;
+        return Number.isInteger(total) ? String(total) : total.toFixed(2);
+    }
+
     const decorMatch = q.match(/\b(\d+)\s+deko\b/) || q.match(/\bdeko\s+(\d+)\b/);
     if (decorMatch) {
         const tier = decorMatch[1];
@@ -373,15 +373,6 @@ function lookupScreenshotPrice(itemQuery, origPriceHint = null) {
     if (q.includes('wc')) {
         const amt = q.match(/\b(\d+)\b/)?.[1];
         if (amt && SCREENSHOT_PRICELIST.wc[amt]) return SCREENSHOT_PRICELIST.wc[amt];
-    }
-
-    if (q.includes('bobaks')) {
-        const amt = q.match(/\b(\d+)\b/)?.[1] || '100';
-        if (q.includes('gift')) return SCREENSHOT_PRICELIST.bobaks[`via gift ${amt}`] || null;
-        if (q.includes('plus') && !q.includes('vplus')) {
-            return SCREENSHOT_PRICELIST.bobaks[`via plus ${amt}`] || null;
-        }
-        return SCREENSHOT_PRICELIST.bobaks[`vplus ${amt}`] || null;
     }
 
     if (q.includes('nbee') || q.includes('login')) {
@@ -528,7 +519,7 @@ const commands = [
         .addStringOption((opt) =>
             opt
                 .setName('item')
-                .setDescription('Item name (e.g., nitro, 459 decor, 1475 vp, 56 dias, 50 + 50)')
+                .setDescription('Item name (e.g., nitro, 100 bobaks, 459 decor, 1475 vp, 56 dias)')
                 .setRequired(true)
                 .setAutocomplete(true)
         ),
@@ -545,16 +536,6 @@ const commands = [
                 .setDescription('Number of stocks available (0 if out of stock)')
                 .setRequired(true)
                 .setMinValue(0)
-        ),
-
-    new SlashCommandBuilder()
-        .setName('set-orig-price')
-        .setDescription('Set or update the Discord / in-app / in-game original price for an item')
-        .addStringOption((opt) =>
-            opt.setName('item').setDescription('Item name').setRequired(true).setAutocomplete(true)
-        )
-        .addStringOption((opt) =>
-            opt.setName('price').setDescription('Original / Discord price (e.g., 459)').setRequired(true)
         ),
 
     new SlashCommandBuilder()
@@ -731,7 +712,7 @@ client.on('interactionCreate', async (interaction) => {
 
     if (!interaction.isChatInputCommand()) return;
 
-    const staffOnlyCommands = ['vouch', 'toggle-stocks', 'set-orig-price'];
+    const staffOnlyCommands = ['vouch', 'toggle-stocks'];
     if (staffOnlyCommands.includes(interaction.commandName) && !hasStaffRole(interaction)) {
         return interaction.reply({
             content: 'You do not have permission to use this command.',
@@ -744,8 +725,6 @@ client.on('interactionCreate', async (interaction) => {
             return handleSearchShopCommand(interaction);
         case 'toggle-stocks':
             return handleToggleStocksCommand(interaction);
-        case 'set-orig-price':
-            return handleSetOrigPriceCommand(interaction);
         case 'vouch':
             return handleVouchCommand(interaction);
         case 'pay':
@@ -772,8 +751,9 @@ async function handleSearchShopCommand(interaction) {
 
     const normalized = normalizeItemQuery(itemQuery);
     const isDecorQuery = /\b\d+\s+deko\b|\bdeko\s+\d+\b/.test(normalized);
+    const isBobaksQuery = /\bbobaks\b/.test(normalized);
 
-    if (!price && !isDecorQuery && categoryChannelId) {
+    if (!price && !isDecorQuery && !isBobaksQuery && categoryChannelId) {
         const [foundRs, foundOrig] = await Promise.all([
             findPriceByItemName(interaction.client, RESELLER_PRICELIST_CHANNEL_ID, itemQuery),
             findPriceByItemName(interaction.client, categoryChannelId, itemQuery),
@@ -781,7 +761,7 @@ async function handleSearchShopCommand(interaction) {
         price = foundRs || foundOrig || entry.origPrice || 'n/a';
     }
 
-    if (!price && !isDecorQuery) {
+    if (!price && !isDecorQuery && !isBobaksQuery) {
         const rsPrice = await fetchResellerPrice(interaction.client, itemQuery, entry.origPrice);
         price = rsPrice || entry.origPrice || 'n/a';
     }
@@ -825,17 +805,6 @@ async function handleToggleStocksCommand(interaction) {
 
     return interaction.editReply({
         content: `✅ Updated **${updated.itemName}** stock to **${updated.stock}**.`,
-    });
-}
-
-async function handleSetOrigPriceCommand(interaction) {
-    const itemName = interaction.options.getString('item', true).trim();
-    const price = interaction.options.getString('price', true).trim();
-    const updated = upsertCatalogueEntry({ itemName, origPrice: price });
-
-    return interaction.reply({
-        content: `✅ Set original / Discord price for **${updated.itemName}** to **₽ ${updated.origPrice}**.`,
-        flags: MessageFlags.Ephemeral,
     });
 }
 
