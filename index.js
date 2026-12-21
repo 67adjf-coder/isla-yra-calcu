@@ -55,15 +55,100 @@ const ORIG_CHANNEL_MAP = {
     crunchyroll: '1555580219182555157',
 };
 
-const DISCORD_SHOP_PRICE_PAIRS = {
-    '209': '85',
-    '250': '105',
-    '295': '120',
-    '339': '140',
-    '359': '155',
-    '380': '165',
-    '425': '190',
-    '459': '220',
+// Built-in pricelist from uploaded screenshots
+const SCREENSHOT_PRICELIST = {
+    dias: {
+        '56': '56',
+        '112': '110',
+        '223': '216',
+        '336': '327',
+        '570': '545',
+        '1163': '1085',
+        '2398': '2170',
+        '6042': '5400',
+        'wdpass': '112',
+    },
+    double_dias: {
+        '50+50': '57',
+        '150+150': '162',
+        '250+250': '266',
+        '500+500': '540',
+    },
+    vp: {
+        '475': '192',
+        '1000': '380',
+        '1475': '565',
+        '2050': '760',
+        '2525': '949',
+        '3050': '1135',
+        '3650': '1325',
+        '4650': '1700',
+        '5350': '1899',
+        '5825': '2060',
+        '6350': '2290',
+        '7400': '2650',
+        '8400': '3015',
+        '9000': '3200',
+        '10000': '3599',
+        '10700': '3799',
+        '11700': '4130',
+        '16350': '5760',
+        '22000': '7700',
+        'battle pass': '380',
+    },
+    cp: {
+        '208': '96',
+        '416': '193',
+        '648': '290',
+        '1080': '480',
+        '2320': '960',
+        '3400': '1445',
+        '4620': '1940',
+        '5720': '2400',
+        '6960': '2875',
+        '8040': '3375',
+        '9280': '3860',
+        '10360': '4315',
+        '11600': '4820',
+        'reg bp': '160',
+        'prem bp': '290',
+    },
+    wc: {
+        '425': '191',
+        '1000': '432',
+        '1850': '785',
+        '3275': '1370',
+        '4800': '1965',
+        '10000': '3930',
+    },
+    deko_giftlink: {
+        '209': '85',
+        '250': '105',
+        '295': '120',
+        '339': '140',
+        '359': '155',
+        '380': '165',
+        '425': '190',
+        '459': '220',
+    },
+    deko_login_nbee: {
+        '209': '67',
+        '250': '80',
+        '295': '90',
+        '339': '125',
+        '359': '140',
+        '380': '160',
+        '425': '215',
+        '459': '270',
+    },
+    bobaks: {
+        'vplus 100': '50',
+        'vplus 1000': '500',
+        'via plus 100': '60',
+        'via plus 1000': '600',
+        'via gift 100': '43',
+        'via gift 1000': '400',
+    },
 };
 
 const STYLIZED_CHAR_MAP = {
@@ -127,13 +212,24 @@ function foldText(input) {
         .trim();
 }
 
+function normalizeItemQuery(query) {
+    return foldText(query)
+        .replace(/\b(valo\s*points?|valorant\s*points?)\b/g, 'vp')
+        .replace(/\b(dia|diamonds?)\b/g, 'dias')
+        .replace(/\b(cod\s*points?|codm\s*cp)\b/g, 'cp')
+        .replace(/\b(wild\s*rift|wildrift)\b/g, 'wc')
+        .replace(/\b(robux|rbx|r\$)\b/g, 'bobaks')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 function normalizeItemKey(name) {
-    return foldText(name);
+    return normalizeItemQuery(name);
 }
 
 function looseMatchItem(text, query) {
-    const foldedText = foldText(text);
-    const foldedQuery = foldText(query);
+    const foldedText = normalizeItemQuery(text);
+    const foldedQuery = normalizeItemQuery(query);
     if (!foldedQuery) return false;
 
     const tokens = foldedQuery.split(/\s+/).filter(Boolean);
@@ -186,12 +282,85 @@ function upsertCatalogueEntry({ itemName, origPrice, stock }) {
 }
 
 // ==========================================
-// 3. CHANNEL PARSING & PRICE LOOKUPS
+// 3. PRICELIST & CHANNEL LOOKUPS
 // ==========================================
+function lookupScreenshotPrice(itemQuery, origPriceHint = null) {
+    const q = normalizeItemQuery(itemQuery);
+
+    if (q.includes('double') || q.includes('2x') || q.includes('+')) {
+        const pairMatch = q.match(/\b(\d+)\s*\+\s*(\d+)\b/);
+        if (pairMatch) {
+            const pairKey = `${pairMatch[1]}+${pairMatch[2]}`;
+            if (SCREENSHOT_PRICELIST.double_dias[pairKey]) {
+                return SCREENSHOT_PRICELIST.double_dias[pairKey];
+            }
+        }
+
+        const singleAmt = q.match(/\b(50|150|250|500)\b/)?.[1];
+        if (singleAmt && SCREENSHOT_PRICELIST.double_dias[`${singleAmt}+${singleAmt}`]) {
+            return SCREENSHOT_PRICELIST.double_dias[`${singleAmt}+${singleAmt}`];
+        }
+    }
+
+    if (q.includes('dias') || q.includes('mlbb') || q.includes('wdpass') || q.includes('weekly pass')) {
+        if (q.includes('wdpass') || q.includes('weekly')) return SCREENSHOT_PRICELIST.dias.wdpass;
+        const amt = q.match(/\b(\d+)\b/)?.[1];
+        if (amt && SCREENSHOT_PRICELIST.dias[amt]) return SCREENSHOT_PRICELIST.dias[amt];
+    }
+
+    if (q.includes('vp')) {
+        if (q.includes('battle pass') || q.includes('bp')) return SCREENSHOT_PRICELIST.vp['battle pass'];
+        const amt = q.match(/\b(\d+)\b/)?.[1];
+        if (amt && SCREENSHOT_PRICELIST.vp[amt]) return SCREENSHOT_PRICELIST.vp[amt];
+    }
+
+    if (q.includes('cp')) {
+        if (q.includes('prem bp')) return SCREENSHOT_PRICELIST.cp['prem bp'];
+        if (q.includes('reg bp') || q.includes('bp')) return SCREENSHOT_PRICELIST.cp['reg bp'];
+        const amt = q.match(/\b(\d+)\b/)?.[1];
+        if (amt && SCREENSHOT_PRICELIST.cp[amt]) return SCREENSHOT_PRICELIST.cp[amt];
+    }
+
+    if (q.includes('wc')) {
+        const amt = q.match(/\b(\d+)\b/)?.[1];
+        if (amt && SCREENSHOT_PRICELIST.wc[amt]) return SCREENSHOT_PRICELIST.wc[amt];
+    }
+
+    if (q.includes('bobaks')) {
+        const amt = q.match(/\b(\d+)\b/)?.[1] || '100';
+        if (q.includes('gift')) return SCREENSHOT_PRICELIST.bobaks[`via gift ${amt}`] || null;
+        if (q.includes('plus') && !q.includes('vplus')) {
+            return SCREENSHOT_PRICELIST.bobaks[`via plus ${amt}`] || null;
+        }
+        return SCREENSHOT_PRICELIST.bobaks[`vplus ${amt}`] || null;
+    }
+
+    if (q.includes('nbee') || q.includes('login')) {
+        const tier = (origPriceHint || q.match(/\b(\d+)\b/)?.[1] || '').replace(/[^\d]/g, '');
+        if (tier && SCREENSHOT_PRICELIST.deko_login_nbee[tier]) {
+            return SCREENSHOT_PRICELIST.deko_login_nbee[tier];
+        }
+    }
+
+    if (q.includes('deko') || q.includes('namepl4te') || q.includes('nameplate') || q.includes('giftlink')) {
+        const tier = (origPriceHint || q.match(/\b(\d+)\b/)?.[1] || '').replace(/[^\d]/g, '');
+        if (tier && SCREENSHOT_PRICELIST.deko_giftlink[tier]) {
+            return SCREENSHOT_PRICELIST.deko_giftlink[tier];
+        }
+    }
+
+    const hintTier = String(origPriceHint || '').replace(/[^\d]/g, '');
+    if (hintTier && SCREENSHOT_PRICELIST.deko_giftlink[hintTier]) {
+        return SCREENSHOT_PRICELIST.deko_giftlink[hintTier];
+    }
+
+    return null;
+}
+
 function getCategoryChannelForItem(itemQuery) {
-    const folded = foldText(itemQuery);
+    const q = normalizeItemQuery(itemQuery);
     for (const [keyword, channelId] of Object.entries(ORIG_CHANNEL_MAP)) {
-        if (folded.includes(foldText(keyword))) {
+        if (q.includes(normalizeItemQuery(keyword))) {
             return channelId;
         }
     }
@@ -226,8 +395,8 @@ async function fetchChannelMessageBlocks(client, channelId) {
 }
 
 function extractPriceFromLine(line, query) {
-    let cleaned = foldText(line);
-    for (const tok of foldText(query).split(/\s+/)) {
+    let cleaned = normalizeItemQuery(line);
+    for (const tok of normalizeItemQuery(query).split(/\s+/)) {
         if (tok && !/^\d+$/.test(tok)) {
             const escaped = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             cleaned = cleaned.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), ' ');
@@ -243,39 +412,10 @@ function extractPriceFromLine(line, query) {
     return numMatch ? numMatch[1] : null;
 }
 
-function extractPremiumVariantPrice(blockText, itemQuery) {
-    const tokens = foldText(itemQuery).split(/\s+/).filter(Boolean);
-    if (!tokens.length) return null;
-
-    const lines = String(blockText || '').split(/\r?\n/);
-    let currentHeader = '';
-
-    for (const line of lines) {
-        const foldedLine = foldText(line);
-        if (!foldedLine) continue;
-
-        const variantMatch = foldedLine.match(/\bp\s*([0-9]+(?:\.[0-9]{1,2})?)\b(.*)$/i);
-        if (!variantMatch) {
-            currentHeader = foldedLine;
-            continue;
-        }
-
-        const fullContext = `${currentHeader} ${foldText(variantMatch[2] || '')}`.trim();
-        if (tokens.every((t) => fullContext.includes(t))) {
-            return variantMatch[1];
-        }
-    }
-
-    return null;
-}
-
 async function findPriceByItemName(client, channelId, itemQuery) {
     const blocks = await fetchChannelMessageBlocks(client, channelId);
 
     for (const block of blocks) {
-        const premiumPrice = extractPremiumVariantPrice(block, itemQuery);
-        if (premiumPrice) return premiumPrice;
-
         const lines = block.split(/\r?\n/);
         for (let i = 0; i < lines.length; i++) {
             if (looseMatchItem(lines[i], itemQuery)) {
@@ -290,34 +430,14 @@ async function findPriceByItemName(client, channelId, itemQuery) {
     return null;
 }
 
-async function findDiscordShopResellerPrice(client, origPrice) {
-    const cleanOrig = String(origPrice || '').replace(/[^\d.]/g, '');
-    if (!cleanOrig) return 'N/A';
-
-    const blocks = await fetchChannelMessageBlocks(client, RESELLER_PRICELIST_CHANNEL_ID);
-    for (const block of blocks) {
-        for (const line of block.split(/\r?\n/)) {
-            const nums = [...line.matchAll(/(?:₱|₽|p)?\s*([0-9]+(?:\.[0-9]{1,2})?)/gi)].map(
-                (m) => m[1]
-            );
-            if (nums.length >= 2 && nums[0] === cleanOrig) {
-                return nums[1];
-            }
-        }
-    }
-
-    return DISCORD_SHOP_PRICE_PAIRS[cleanOrig] || 'N/A';
-}
-
 async function fetchResellerPrice(client, itemQuery, origPriceHint = null) {
+    const screenshotPrice = lookupScreenshotPrice(itemQuery, origPriceHint);
+    if (screenshotPrice) return screenshotPrice;
+
     const byName = await findPriceByItemName(client, RESELLER_PRICELIST_CHANNEL_ID, itemQuery);
     if (byName) return byName;
 
-    if (origPriceHint && origPriceHint !== 'N/A') {
-        return findDiscordShopResellerPrice(client, origPriceHint);
-    }
-
-    return 'N/A';
+    return 'n/a';
 }
 
 // ==========================================
@@ -364,26 +484,9 @@ const commands = [
         .addStringOption((opt) =>
             opt
                 .setName('item')
-                .setDescription('Item name to search')
+                .setDescription('Item name (e.g., 1475 vp, 416 cp, 1000 wc, 56 dias, 50 + 50)')
                 .setRequired(true)
                 .setAutocomplete(true)
-        ),
-
-    new SlashCommandBuilder()
-        .setName('search-catalogue')
-        .setDescription("Check an item's original/Discord price, reseller price, and available stocks")
-        .addStringOption((opt) =>
-            opt
-                .setName('item')
-                .setDescription("Item name (e.g., 56 dias, 1475 vp, reyna's leer)")
-                .setRequired(true)
-                .setAutocomplete(true)
-        )
-        .addStringOption((opt) =>
-            opt
-                .setName('discord_price')
-                .setDescription("Optional: Discord shop original price (e.g., 459 for reyna's leer)")
-                .setRequired(false)
         ),
 
     new SlashCommandBuilder()
@@ -595,8 +698,6 @@ client.on('interactionCreate', async (interaction) => {
     switch (interaction.commandName) {
         case 'search-shop':
             return handleSearchShopCommand(interaction);
-        case 'search-catalogue':
-            return handleSearchCatalogueCommand(interaction);
         case 'toggle-stocks':
             return handleToggleStocksCommand(interaction);
         case 'set-orig-price':
@@ -623,18 +724,19 @@ async function handleSearchShopCommand(interaction) {
 
     const entry = getCatalogueEntry(itemQuery);
     const categoryChannelId = getCategoryChannelForItem(itemQuery);
-    let price = 'n/a';
+    let price = lookupScreenshotPrice(itemQuery, entry.origPrice);
 
-    if (categoryChannelId) {
-        const [foundOrig, foundRs] = await Promise.all([
-            findPriceByItemName(interaction.client, categoryChannelId, itemQuery),
+    if (!price && categoryChannelId) {
+        const [foundRs, foundOrig] = await Promise.all([
             findPriceByItemName(interaction.client, RESELLER_PRICELIST_CHANNEL_ID, itemQuery),
+            findPriceByItemName(interaction.client, categoryChannelId, itemQuery),
         ]);
         price = foundRs || foundOrig || entry.origPrice || 'n/a';
-    } else {
-        const origPrice = entry.origPrice || 'n/a';
-        const rsPrice = await fetchResellerPrice(interaction.client, itemQuery, origPrice);
-        price = (rsPrice && rsPrice !== 'N/A' ? rsPrice : origPrice) || 'n/a';
+    }
+
+    if (!price) {
+        const rsPrice = await fetchResellerPrice(interaction.client, itemQuery, entry.origPrice);
+        price = rsPrice || entry.origPrice || 'n/a';
     }
 
     const stockValue = entry.updatedAt === null && entry.stock === 0 ? 'n/a' : entry.stock;
@@ -643,47 +745,6 @@ async function handleSearchShopCommand(interaction) {
             itemName: entry.itemName || itemQuery,
             price,
             stock: stockValue,
-        }),
-    });
-}
-
-async function handleSearchCatalogueCommand(interaction) {
-    const itemQuery = interaction.options.getString('item', true).trim();
-    const discordPriceArg = interaction.options.getString('discord_price');
-    await interaction.deferReply();
-
-    if (discordPriceArg) {
-        upsertCatalogueEntry({ itemName: itemQuery, origPrice: discordPriceArg });
-    }
-
-    const entry = getCatalogueEntry(itemQuery);
-    const categoryChannelId = getCategoryChannelForItem(itemQuery);
-    let origPrice = 'N/A';
-    let rsPrice = 'N/A';
-
-    if (categoryChannelId) {
-        const [foundOrig, foundRs] = await Promise.all([
-            findPriceByItemName(interaction.client, categoryChannelId, itemQuery),
-            findPriceByItemName(interaction.client, RESELLER_PRICELIST_CHANNEL_ID, itemQuery),
-        ]);
-        origPrice = foundOrig || entry.origPrice || 'N/A';
-        rsPrice = foundRs || 'N/A';
-    } else {
-        origPrice = entry.origPrice || 'N/A';
-        rsPrice = await findDiscordShopResellerPrice(interaction.client, origPrice);
-        if (rsPrice === 'N/A') {
-            rsPrice =
-                (await findPriceByItemName(interaction.client, RESELLER_PRICELIST_CHANNEL_ID, itemQuery)) ||
-                'N/A';
-        }
-    }
-
-    return interaction.editReply({
-        content: formatCatalogueLayout({
-            origPrice,
-            rsPrice,
-            itemName: entry.itemName || itemQuery,
-            stock: entry.stock,
         }),
     });
 }
