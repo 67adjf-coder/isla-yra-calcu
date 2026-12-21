@@ -33,6 +33,31 @@ const GCASH_QR_IMAGE_URL =
 const PASTEL_BLUE = 0xAEC6CF;
 const CHANNEL_CACHE_TTL_MS = 60_000;
 
+const CONSTANT_PRICES = {
+    nitro: '250',
+    'discord nitro': '250',
+};
+
+const UNLIMITED_STOCK_KEYWORDS = [
+    'bobaks',
+    'robux',
+    'rbx',
+    'dias',
+    'dia',
+    'diamonds',
+    'mlbb',
+    'wdpass',
+    'vp',
+    'valorant points',
+    'valo points',
+    'wc',
+    'wild rift',
+    'wildrift',
+    'garena shells',
+    'cp',
+    'cod points',
+];
+
 const ORIG_CHANNEL_MAP = {
     dias: '1522824747195437118',
     vp: '1507272647224856606',
@@ -216,9 +241,10 @@ function normalizeItemQuery(query) {
     return foldText(query)
         .replace(/\b(valo\s*points?|valorant\s*points?)\b/g, 'vp')
         .replace(/\b(dia|diamonds?)\b/g, 'dias')
-        .replace(/\b(cod\s*points?|codm\s*cp)\b/g, 'cp')
+        .replace(/\b(cod\s*points?|codm\s*cp|garena\s*shells?)\b/g, 'cp')
         .replace(/\b(wild\s*rift|wildrift)\b/g, 'wc')
         .replace(/\b(robux|rbx|r\$)\b/g, 'bobaks')
+        .replace(/\b(decor|decors|deko|dekors|dekorations?|nameplate|nameplates|namepl4te)\b/g, 'deko')
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -241,6 +267,11 @@ function looseMatchItem(text, query) {
 
 function hasStaffRole(interaction) {
     return Boolean(interaction.member?.roles?.cache?.has(STAFF_ROLE_ID));
+}
+
+function isUnlimitedStockItem(itemQuery) {
+    const q = normalizeItemQuery(itemQuery);
+    return UNLIMITED_STOCK_KEYWORDS.some((kw) => q.includes(normalizeItemQuery(kw)));
 }
 
 function getCatalogueEntry(itemName) {
@@ -286,6 +317,24 @@ function upsertCatalogueEntry({ itemName, origPrice, stock }) {
 // ==========================================
 function lookupScreenshotPrice(itemQuery, origPriceHint = null) {
     const q = normalizeItemQuery(itemQuery);
+
+    if (q === 'nitro' || q.includes('discord nitro') || /\bnitro\b/.test(q)) {
+        return CONSTANT_PRICES.nitro;
+    }
+
+    const decorMatch = q.match(/\b(\d+)\s+deko\b/) || q.match(/\bdeko\s+(\d+)\b/);
+    if (decorMatch) {
+        const tier = decorMatch[1];
+        if (q.includes('nbee') || q.includes('login')) {
+            if (SCREENSHOT_PRICELIST.deko_login_nbee[tier]) {
+                return SCREENSHOT_PRICELIST.deko_login_nbee[tier];
+            }
+        }
+        if (SCREENSHOT_PRICELIST.deko_giftlink[tier]) {
+            return SCREENSHOT_PRICELIST.deko_giftlink[tier];
+        }
+        return null;
+    }
 
     if (q.includes('double') || q.includes('2x') || q.includes('+')) {
         const pairMatch = q.match(/\b(\d+)\s*\+\s*(\d+)\b/);
@@ -342,16 +391,11 @@ function lookupScreenshotPrice(itemQuery, origPriceHint = null) {
         }
     }
 
-    if (q.includes('deko') || q.includes('namepl4te') || q.includes('nameplate') || q.includes('giftlink')) {
+    if (q.includes('deko') || q.includes('giftlink')) {
         const tier = (origPriceHint || q.match(/\b(\d+)\b/)?.[1] || '').replace(/[^\d]/g, '');
         if (tier && SCREENSHOT_PRICELIST.deko_giftlink[tier]) {
             return SCREENSHOT_PRICELIST.deko_giftlink[tier];
         }
-    }
-
-    const hintTier = String(origPriceHint || '').replace(/[^\d]/g, '');
-    if (hintTier && SCREENSHOT_PRICELIST.deko_giftlink[hintTier]) {
-        return SCREENSHOT_PRICELIST.deko_giftlink[hintTier];
     }
 
     return null;
@@ -484,7 +528,7 @@ const commands = [
         .addStringOption((opt) =>
             opt
                 .setName('item')
-                .setDescription('Item name (e.g., 1475 vp, 416 cp, 1000 wc, 56 dias, 50 + 50)')
+                .setDescription('Item name (e.g., nitro, 459 decor, 1475 vp, 56 dias, 50 + 50)')
                 .setRequired(true)
                 .setAutocomplete(true)
         ),
@@ -726,7 +770,10 @@ async function handleSearchShopCommand(interaction) {
     const categoryChannelId = getCategoryChannelForItem(itemQuery);
     let price = lookupScreenshotPrice(itemQuery, entry.origPrice);
 
-    if (!price && categoryChannelId) {
+    const normalized = normalizeItemQuery(itemQuery);
+    const isDecorQuery = /\b\d+\s+deko\b|\bdeko\s+\d+\b/.test(normalized);
+
+    if (!price && !isDecorQuery && categoryChannelId) {
         const [foundRs, foundOrig] = await Promise.all([
             findPriceByItemName(interaction.client, RESELLER_PRICELIST_CHANNEL_ID, itemQuery),
             findPriceByItemName(interaction.client, categoryChannelId, itemQuery),
@@ -734,12 +781,21 @@ async function handleSearchShopCommand(interaction) {
         price = foundRs || foundOrig || entry.origPrice || 'n/a';
     }
 
-    if (!price) {
+    if (!price && !isDecorQuery) {
         const rsPrice = await fetchResellerPrice(interaction.client, itemQuery, entry.origPrice);
         price = rsPrice || entry.origPrice || 'n/a';
     }
 
-    const stockValue = entry.updatedAt === null && entry.stock === 0 ? 'n/a' : entry.stock;
+    if (!price) {
+        price = 'n/a';
+    }
+
+    const stockValue = isUnlimitedStockItem(itemQuery)
+        ? 'unlimited'
+        : entry.updatedAt === null && entry.stock === 0
+          ? 'n/a'
+          : entry.stock;
+
     return interaction.editReply({
         content: formatSearchShopLayout({
             itemName: entry.itemName || itemQuery,
