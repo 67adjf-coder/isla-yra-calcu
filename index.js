@@ -205,6 +205,12 @@ const processedInteractions = new Set();
 const catalogueStore = new Map(); // Map<key, { itemName, origPrice, stock, updatedAt }>
 const channelCache = new Map();   // Map<channelId, { fetchedAt, blocks }>
 
+const WARRANTY_ACTIVATED_DESC =
+    `_ _\n         <:012:1567871291061706923>  **your warranty is activated !**\n          thank you so much for trusting <a:blueheart:1555856967510269986>\n_ _`;
+
+const WARRANTY_VOIDED_DESC =
+    `_ _\n         <:018:1567871444824887366>   **your warranty is voided !**\n          pls vouch correctly next time <a:blueheart:1555856967510269986>\n_ _`;
+
 function generateUniqueVouchCode() {
     const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
     let code = '';
@@ -559,28 +565,6 @@ const commands = [
                 .setDescription('e.g., 1.5k + 500, sqrt(16), 100ct, or 100nct')
                 .setRequired(true)
         ),
-
-    new SlashCommandBuilder()
-        .setName('roblox-calcu')
-        .setDescription('Calculate Roblox purchase totals by method, rate per 100 rbx, and amount')
-        .addStringOption((opt) =>
-            opt
-                .setName('method')
-                .setDescription('Select the purchase method')
-                .setRequired(true)
-                .addChoices(
-                    { name: 'Via Plus', value: 'via plus' },
-                    { name: 'Gamepass', value: 'gamepass' },
-                    { name: 'Payout', value: 'payout' },
-                    { name: 'Gifting', value: 'gifting' }
-                )
-        )
-        .addNumberOption((opt) =>
-            opt.setName('rate').setDescription('Rate in PHP per 100 Robux (e.g., 60)').setRequired(true)
-        )
-        .addNumberOption((opt) =>
-            opt.setName('amount').setDescription('Total Robux needed (e.g., 2000)').setRequired(true)
-        ),
 ].map((cmd) => cmd.toJSON());
 
 // ==========================================
@@ -625,11 +609,19 @@ client.on('messageCreate', async (message) => {
         if (message.author.id === vouchData.buyerId) {
             vouchData.fulfilled = true;
             try {
-                await message.react('<a:a009_bluebow1491899840941129808:1555584862511956129>');
-                await message.react('<:001:1568197288608665701>');
+                await message.react('<a:heartieblue_coastal:1569375849554387049>');
+                await message.react('<:coastal_oke:1584546465441915011>');
             } catch (e) {
                 console.error('Failed to react to vouch message:', e);
             }
+
+            const activatedEmbed = new EmbedBuilder()
+                .setColor(PASTEL_BLUE)
+                .setDescription(WARRANTY_ACTIVATED_DESC);
+            await message.author.send({ embeds: [activatedEmbed] }).catch((err) => {
+                console.error('Failed to DM activated warranty:', err);
+            });
+
             activeVouches.delete(matchedVouchCode);
         }
         return;
@@ -651,13 +643,16 @@ client.on('messageCreate', async (message) => {
             const penaltyEmbed = new EmbedBuilder().setColor(PASTEL_BLUE).setDescription(
                 `_ _\n     ur wɑrrɑntιe's voιded <:022:1567870763246161940>\n     you cɑnnot  creɑte ɑ  tix\n     for 24 hours;  temp  bɑn.\n_ _`
             );
+            const voidedDmEmbed = new EmbedBuilder()
+                .setColor(PASTEL_BLUE)
+                .setDescription(WARRANTY_VOIDED_DESC);
 
             await message.channel.send({
                 content: `<@${vouchData.buyerId}>`,
                 embeds: [penaltyEmbed],
                 components: [row],
             });
-            await message.author.send({ embeds: [penaltyEmbed], components: [row] }).catch(() => {});
+            await message.author.send({ embeds: [voidedDmEmbed], components: [row] }).catch(() => {});
 
             const member = await message.guild?.members.fetch(vouchData.buyerId).catch(() => null);
             if (member) {
@@ -731,8 +726,6 @@ client.on('interactionCreate', async (interaction) => {
             return handlePayCommand(interaction);
         case 'calcu':
             return handleCalcuCommand(interaction);
-        case 'roblox-calcu':
-            return handleRobloxCalcuCommand(interaction);
         default:
             break;
     }
@@ -881,6 +874,10 @@ async function handleVouchCommand(interaction) {
         const penaltyEmbed = new EmbedBuilder().setColor(PASTEL_BLUE).setDescription(
             `_ _\n     ur wɑrrɑntιe's voιded <:022:1567870763246161940>\n     you cɑnnot  creɑte ɑ  tix\n     for 24 hours;  temp  bɑn.\n_ _`
         );
+        const voidedDmEmbed = new EmbedBuilder()
+            .setColor(PASTEL_BLUE)
+            .setDescription(WARRANTY_VOIDED_DESC);
+
         const targetChannel = await client.channels.fetch(current.channelId).catch(() => null);
         if (targetChannel) {
             await targetChannel.send({ content: `<@${current.buyerId}>`, embeds: [penaltyEmbed], components: [penaltyRow] });
@@ -888,7 +885,7 @@ async function handleVouchCommand(interaction) {
 
         const buyerUser = await client.users.fetch(current.buyerId).catch(() => null);
         if (buyerUser) {
-            await buyerUser.send({ embeds: [penaltyEmbed], components: [penaltyRow] }).catch(() => {});
+            await buyerUser.send({ embeds: [voidedDmEmbed], components: [penaltyRow] }).catch(() => {});
         }
 
         const member = await interaction.guild?.members.fetch(current.buyerId).catch(() => null);
@@ -983,28 +980,6 @@ async function handleCalcuCommand(interaction) {
                 .setColor(PASTEL_BLUE)
                 .setDescription(`\` input \` : ${exprInput}\n\` result \` : **${result.toLocaleString()}**`),
         ],
-    });
-}
-
-async function handleRobloxCalcuCommand(interaction) {
-    const method = interaction.options.getString('method');
-    const rate = interaction.options.getNumber('rate');
-    const amount = interaction.options.getNumber('amount');
-    const totalPrice = (amount / 100) * rate;
-    const formattedPrice = totalPrice.toLocaleString('en-US', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-    });
-
-    const lines = [`_ _`, `**rbx amount:** \` ${amount.toLocaleString()} \``];
-    if (method === 'gamepass') {
-        lines.push(`**ct:** \` ${Math.ceil(amount / 0.7).toLocaleString()} \``);
-        lines.push(`**nct:** \` ${Math.floor(amount * 0.7).toLocaleString()} \``);
-    }
-    lines.push(`**price:** \` ₱     ${formattedPrice} \``, `_ _`);
-
-    return interaction.reply({
-        embeds: [new EmbedBuilder().setColor(PASTEL_BLUE).setDescription(lines.join('\n'))],
     });
 }
 
