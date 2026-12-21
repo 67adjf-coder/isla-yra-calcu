@@ -609,8 +609,8 @@ client.on('messageCreate', async (message) => {
         if (message.author.id === vouchData.buyerId) {
             vouchData.fulfilled = true;
             try {
-                await message.react('<a:heartieblue_coastal:1569375849554387049>');
-                await message.react('<:coastal_oke:1584546465441915011>');
+                await message.react('heartieblue_coastal:1569375849554387049');
+                await message.react('coastal_oke:1584546465441915011');
             } catch (e) {
                 console.error('Failed to react to vouch message:', e);
             }
