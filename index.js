@@ -595,75 +595,80 @@ client.once('clientReady', async () => {
 client.on('messageCreate', async (message) => {
     if (message.author.bot || message.channel.id !== VOUCH_CHANNEL_ID) return;
 
-    const content = message.content;
-    let matchedVouchCode = null;
+    const rawContent = message.content || '';
+    const foldedContent = foldText(rawContent);
+    const hasPhrase = foldedContent.includes('i lav coastal cart');
+
+    let matchedEntry = null;
     for (const [vouchCode, vouchData] of activeVouches.entries()) {
-        if (!vouchData.fulfilled && content.includes(vouchCode)) {
-            matchedVouchCode = vouchCode;
+        if (!vouchData.fulfilled && message.author.id === vouchData.buyerId) {
+            matchedEntry = { vouchCode, vouchData };
             break;
         }
     }
 
-    if (matchedVouchCode) {
-        const vouchData = activeVouches.get(matchedVouchCode);
-        if (message.author.id === vouchData.buyerId) {
-            vouchData.fulfilled = true;
-            try {
-                await message.react('heartieblue_coastal:1569375849554387049');
-                await message.react('coastal_oke:1584546465441915011');
-            } catch (e) {
-                console.error('Failed to react to vouch message:', e);
-            }
+    if (!matchedEntry) return;
 
-            const activatedEmbed = new EmbedBuilder()
-                .setColor(PASTEL_BLUE)
-                .setDescription(WARRANTY_ACTIVATED_DESC);
-            await message.author.send({ embeds: [activatedEmbed] }).catch((err) => {
-                console.error('Failed to DM activated warranty:', err);
-            });
+    const { vouchCode, vouchData } = matchedEntry;
+    const hasCode = rawContent.includes(vouchCode) || foldedContent.includes(foldText(vouchCode));
 
-            activeVouches.delete(matchedVouchCode);
+    if (hasPhrase && hasCode) {
+        vouchData.fulfilled = true;
+        try {
+            await message.react('heartieblue_coastal:1569375849554387049');
+            await message.react('coastal_oke:1584546465441915011');
+        } catch (e) {
+            console.error('Failed to react to vouch message:', e);
         }
+
+        const activatedEmbed = new EmbedBuilder()
+            .setColor(PASTEL_BLUE)
+            .setDescription(WARRANTY_ACTIVATED_DESC);
+        await message.author.send({ embeds: [activatedEmbed] }).catch((err) => {
+            console.error('Failed to DM activated warranty:', err);
+        });
+
+        activeVouches.delete(vouchCode);
         return;
     }
 
-    for (const [vouchCode, vouchData] of activeVouches.entries()) {
-        if (!vouchData.fulfilled && message.author.id === vouchData.buyerId) {
-            try {
-                await message.react('<:proc:1556231449055862824>');
-                await message.react('<a:spiral:1555857356082909315>');
-            } catch (_err) {}
+    // Incorrect vouch format (missing "i lav coastal cart" or vouch code)
+    try {
+        await message.react('coastal_shock:1584546357568610364');
+        await message.react('loading:1554785960217022565');
+    } catch (_err) {}
 
-            const row = new ActionRowBuilder().addComponents(
-                new ButtonBuilder()
-                    .setLabel('go to vouch channel')
-                    .setStyle(ButtonStyle.Link)
-                    .setURL(VOUCH_CHANNEL_URL)
-            );
-            const penaltyEmbed = new EmbedBuilder().setColor(PASTEL_BLUE).setDescription(
-                `_ _\n     ur wɑrrɑntιe's voιded <:022:1567870763246161940>\n     you cɑnnot  creɑte ɑ  tix\n     for 24 hours;  temp  bɑn.\n_ _`
-            );
-            const voidedDmEmbed = new EmbedBuilder()
-                .setColor(PASTEL_BLUE)
-                .setDescription(WARRANTY_VOIDED_DESC);
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setLabel('go to vouch channel')
+            .setStyle(ButtonStyle.Link)
+            .setURL(VOUCH_CHANNEL_URL)
+    );
 
-            await message.channel.send({
+    const voidedEmbed = new EmbedBuilder()
+        .setColor(PASTEL_BLUE)
+        .setDescription(WARRANTY_VOIDED_DESC);
+
+    await message.author.send({ embeds: [voidedEmbed], components: [row] }).catch(() => {});
+
+    const ticketChannel = await client.channels.fetch(vouchData.channelId).catch(() => null);
+    if (ticketChannel?.isTextBased()) {
+        await ticketChannel
+            .send({
                 content: `<@${vouchData.buyerId}>`,
-                embeds: [penaltyEmbed],
+                embeds: [voidedEmbed],
                 components: [row],
-            });
-            await message.author.send({ embeds: [voidedDmEmbed], components: [row] }).catch(() => {});
-
-            const member = await message.guild?.members.fetch(vouchData.buyerId).catch(() => null);
-            if (member) {
-                await member.roles.add(NO_VOUCH_ROLE_ID).catch(() => {});
-                setTimeout(() => member.roles.remove(NO_VOUCH_ROLE_ID).catch(() => {}), 24 * 60 * 60 * 1000);
-            }
-
-            activeVouches.delete(vouchCode);
-            break;
-        }
+            })
+            .catch(() => {});
     }
+
+    const member = await message.guild?.members.fetch(vouchData.buyerId).catch(() => null);
+    if (member) {
+        await member.roles.add(NO_VOUCH_ROLE_ID).catch(() => {});
+        setTimeout(() => member.roles.remove(NO_VOUCH_ROLE_ID).catch(() => {}), 24 * 60 * 60 * 1000);
+    }
+
+    activeVouches.delete(vouchCode);
 });
 
 client.on('interactionCreate', async (interaction) => {
